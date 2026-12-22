@@ -13,6 +13,7 @@ import '../src/index.css';
 import { AppContext } from '../src/App';
 import ProjectsView from '../src/components/ProjectsView';
 import { scopeStateToUser } from '../src/lib/projectAccess';
+import { withArchiveDate } from '../src/lib/projectArchive';
 import { Card, Project } from '../src/types';
 
 const day = (offset: number) => {
@@ -97,7 +98,7 @@ function Harness() {
     },
     updateProject: (id: string, updates: any) => {
       console.log('[access] updateProject', id, JSON.stringify(updates));
-      setProjects(prev => prev.map(p => (p.id === id ? { ...p, ...updates } : p)));
+      setProjects(prev => prev.map(p => (p.id === id ? { ...p, ...withArchiveDate(p, updates, new Date().toISOString()) } : p)));
     },
     deleteProject: (id: string) => setProjects(prev => prev.filter(p => p.id !== id)),
   };

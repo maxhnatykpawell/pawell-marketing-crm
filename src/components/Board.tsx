@@ -6,6 +6,7 @@ import { Plus, Trash2, DownloadCloud, FolderKanban, Filter, CalendarRange, Targe
 import ProjectModal from './ProjectModal';
 import ProjectInfoFiles from './ProjectInfoFiles';
 import { canManageProjectAccess } from '../lib/projectAccess';
+import { selectableProjects } from '../lib/projectArchive';
 import { buildShareLink } from '../lib/deepLink';
 import { visibleProjectLists, reorderListIds, projectListTitle } from '../lib/listOrder';
 import TrelloImportModal from './TrelloImportModal';
@@ -204,7 +205,7 @@ export default function Board() {
           >
             Усі задачі
           </button>
-          {projects.map(p => (
+          {selectableProjects(projects, activeProjectId).map(p => (
             <button
               key={p.id}
               onClick={() => setActiveProjectId(p.id)}

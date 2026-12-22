@@ -361,7 +361,10 @@ export interface Project {
   /** Інфо-файли — посилання на важливі документи проєкту */
   infoFiles?: ProjectInfoFile[];
   color: string;
+  /** 'completed' означає ще й «в архіві» — див. lib/projectArchive */
   status: ProjectStatus;
+  /** Коли проєкт перейшов в архів. У завершених до появи архіву дати немає */
+  archivedAt?: string | null;
   /** Хто веде проєкт — показується на картці проєкту й має доступ */
   managerIds: string[];
   /** Чий це проєкт: за замовчуванням той, хто створив */

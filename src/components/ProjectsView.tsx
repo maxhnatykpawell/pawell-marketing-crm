@@ -5,9 +5,11 @@ import ProjectModal from './ProjectModal';
 import {
   FolderKanban, FolderOpen, Folder, Plus, Calendar, CalendarRange, CheckSquare,
   Trash2, Edit2, Play, Pause, CheckCircle2, ChevronDown, ChevronRight,
-  Pencil, Check, X, Lock, Target, FileText
+  Pencil, Check, X, Lock, Target, FileText, Archive, ArchiveRestore
 } from 'lucide-react';
 import { canManageProjectAccess, isProjectRestricted, projectAccessIds } from '../lib/projectAccess';
+import { isArchived } from '../lib/projectArchive';
+import { pluralUk, tasksWord } from '../lib/plural';
 import { format } from 'date-fns';
 import { uk } from 'date-fns/locale';
 
@@ -17,7 +19,7 @@ export default function ProjectsView() {
   const { state, currentUser, deleteProject, updateProject, setActiveView, setActiveProjectId, confirmAction, hasEditRights } = useAppContext();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | undefined>();
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'completed'>('all');
+  const [filterStatus, setFilterStatus] = useState<'active' | 'archive'>('active');
 
   // Which groups are collapsed
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -27,11 +29,18 @@ export default function ProjectsView() {
 
   const projects = state.projects || [];
 
-  const filteredProjects = projects.filter(p => {
-    if (filterStatus === 'active') return p.status !== 'completed';
-    if (filterStatus === 'completed') return p.status === 'completed';
-    return true;
-  }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const showingArchive = filterStatus === 'archive';
+  const archivedCount = projects.filter(isArchived).length;
+
+  // В архіві вгорі те, що завершили останнім; дати немає — рахуємо від створення
+  const sortDate = (p: Project) => new Date((showingArchive && p.archivedAt) || p.createdAt).getTime();
+  const filteredProjects = projects
+    .filter(p => isArchived(p) === showingArchive)
+    .sort((a, b) => sortDate(b) - sortDate(a));
+
+  // Група спільна для активних і архівних, тож перейменування й видалення
+  // стосуються всіх її проєктів, а не лише тих, що зараз на екрані
+  const projectsInGroup = (key: string) => projects.filter(p => p.groupName?.trim() === key);
 
   // Build groups: Map<groupKey, { label, projects }>
   const groupMap = new Map<string, { label: string; projects: Project[] }>();
@@ -61,6 +70,17 @@ export default function ProjectsView() {
     setIsModalOpen(true);
   };
 
+  const handleArchive = (p: Project) => {
+    const open = state.cards.filter(c => c.projectId === p.id && !c.isCompleted).length;
+    const openNote = open > 0
+      ? ` У ньому ще ${open} ${pluralUk(open, 'незавершена', 'незавершені', 'незавершених')} ${tasksWord(open)} — вони залишаться як є.`
+      : '';
+    confirmAction(
+      `Завершити проєкт «${p.title}» і перенести в архів?${openNote} Повернути його можна будь-коли.`,
+      () => updateProject(p.id, { status: 'completed' }),
+    );
+  };
+
   const handleOpenProjectBoard = (p: Project) => {
     setActiveProjectId(p.id);
     setActiveView('board');
@@ -75,9 +95,7 @@ export default function ProjectsView() {
   const handleRenameCommit = (oldKey: string) => {
     if (!renamingGroup) return;
     const newName = renamingGroup.value.trim();
-    const group = groupMap.get(oldKey);
-    if (!group) return;
-    group.projects.forEach(p => {
+    projectsInGroup(oldKey).forEach(p => {
       updateProject(p.id, { groupName: newName || null });
     });
     setRenamingGroup(null);
@@ -90,7 +108,7 @@ export default function ProjectsView() {
     confirmAction(
       `Видалити групу «${group.label}»? Проєкти залишаться, але перейдуть у «Без групи».`,
       () => {
-        group.projects.forEach(p => updateProject(p.id, { groupName: null }));
+        projectsInGroup(key).forEach(p => updateProject(p.id, { groupName: null }));
       }
     );
   };
@@ -140,9 +158,8 @@ export default function ProjectsView() {
         <div className="flex items-center gap-3 shrink-0">
           <div className="bg-gray-100 p-1 rounded-xl flex">
             {[
-              { id: 'all', label: 'Всі' },
               { id: 'active', label: 'Активні' },
-              { id: 'completed', label: 'Завершені' }
+              { id: 'archive', label: archivedCount > 0 ? `Архів (${archivedCount})` : 'Архів' }
             ].map(f => (
               <button
                 key={f.id}
@@ -169,11 +186,13 @@ export default function ProjectsView() {
       {filteredProjects.length === 0 ? (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-12 flex flex-col items-center justify-center text-center">
           <div className="w-16 h-16 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center mb-4">
-            <FolderKanban className="w-8 h-8" />
+            {showingArchive ? <Archive className="w-8 h-8" /> : <FolderKanban className="w-8 h-8" />}
           </div>
-          <h3 className="text-lg font-bold text-gray-900 mb-1">Немає проєктів</h3>
-          <p className="text-gray-500 max-w-md mb-6">Створіть свій перший проєкт, щоб згрупувати задачі та відстежувати загальний прогрес.</p>
-          {hasEditRights && (
+          <h3 className="text-lg font-bold text-gray-900 mb-1">{showingArchive ? 'Архів порожній' : 'Немає активних проєктів'}</h3>
+          <p className="text-gray-500 max-w-md mb-6">{showingArchive
+            ? 'Сюди потрапляють завершені проєкти разом з усіма задачами та файлами.'
+            : 'Створіть проєкт, щоб згрупувати задачі та відстежувати загальний прогрес.'}</p>
+          {hasEditRights && !showingArchive && (
             <button
               onClick={() => { setEditingProject(undefined); setIsModalOpen(true); }}
               className="px-5 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 transition"
@@ -317,6 +336,23 @@ export default function ProjectsView() {
                                     <button onClick={() => handleEdit(project)} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition" title="Редагувати">
                                       <Edit2 className="w-3.5 h-3.5" />
                                     </button>
+                                    {isArchived(project) ? (
+                                      <button
+                                        onClick={() => updateProject(project.id, { status: 'active' })}
+                                        className="p-1.5 text-gray-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition"
+                                        title="Повернути з архіву в роботу"
+                                      >
+                                        <ArchiveRestore className="w-3.5 h-3.5" />
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() => handleArchive(project)}
+                                        className="p-1.5 text-gray-400 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition"
+                                        title="Завершити й перенести в архів"
+                                      >
+                                        <Archive className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                     <button
                                       onClick={() => confirmAction('Видалити цей проєкт? Задачі не будуть видалені, але втратять прив\'язку до проєкту.', () => deleteProject(project.id))}
                                       className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
@@ -342,6 +378,13 @@ export default function ProjectsView() {
                                 <div className="flex items-center gap-1 text-xs text-gray-400 mb-1">
                                   <FileText className="w-3 h-3" />
                                   <span>{project.infoFiles!.length} {project.infoFiles!.length === 1 ? 'документ' : project.infoFiles!.length < 5 ? 'документи' : 'документів'}</span>
+                                </div>
+                              )}
+
+                              {isArchived(project) && project.archivedAt && (
+                                <div className="flex items-center gap-1 text-xs text-gray-400 mb-1">
+                                  <Archive className="w-3 h-3" />
+                                  <span>В архіві з {format(new Date(project.archivedAt), 'd MMM yyyy', { locale: uk })}</span>
                                 </div>
                               )}
 

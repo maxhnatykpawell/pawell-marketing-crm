@@ -65,6 +65,7 @@ import { pluralUk, daysWord, tasksWord } from './src/lib/plural';
 import { accessibleCards, scopeStateToUser, canAccessProject } from './src/lib/projectAccess';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { findIdleProjects, lastTouchedAt } from './src/lib/projectIdle';
+import { isArchived } from './src/lib/projectArchive';
 import {
   isDue as isRecurrenceDue,
   toCronExpression as recurrenceToCron,
@@ -1294,8 +1295,9 @@ async function runTaskAutomation(
   if (!list) return { error: 'list_not_found' };
 
   const project = tpl.projectId ? (state.projects || []).find((p: any) => p.id === tpl.projectId) : null;
-  // Проєкт могли видалити — картка має з'явитись однаково, просто поза проєктом
-  const projectId = project ? project.id : null;
+  // Проєкт могли видалити чи відправити в архів — картка має з'явитись однаково,
+  // просто поза проєктом: в архіві нову задачу ніхто б не помітив
+  const projectId = project && !isArchived(project) ? project.id : null;
 
   const listCards = (state.cards || []).filter((c: any) => c.listId === tpl.listId);
   const minOrder = listCards.length > 0 ? Math.min(...listCards.map((c: any) => c.order ?? 0)) : 0;

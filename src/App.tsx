@@ -32,6 +32,7 @@ import { useChat } from './hooks/useChat';
 import type { AssistantAction } from './api';
 import { canViewSection, ALL_VIEW_IDS, DEFAULT_ALLOWED_VIEWS } from './lib/views';
 import { canAccessProject, scopeStateToUser } from './lib/projectAccess';
+import { withArchiveDate } from './lib/projectArchive';
 import { parseDeepLink, applyDeepLink } from './lib/deepLink';
 import PawellLogo, { PawellBadge } from './components/brand/PawellLogo';
 import { Loader2, Users, Kanban, Calendar, CalendarDays, LayoutGrid, BookOpen, BarChart, User as UserIcon, LogOut, FolderKanban, GitMerge, Bell, Check, Receipt, MessageSquare, Gem, Bot, Network } from 'lucide-react';
@@ -809,20 +810,24 @@ export default function App() {
 
   const addProject = useCallback((project: Omit<Project, 'id' | 'createdAt'>) => {
     if (!state) return;
+    const nowIso = new Date().toISOString();
     const newProject: Project = {
       ...project,
+      ...withArchiveDate(undefined, { status: project.status }, nowIso),
       // Власник за замовчуванням — той, хто створив: проєкт без власника ніхто,
       // крім адміна, потім не закриє й не відкриє.
       ownerId: project.ownerId ?? currentUser?.userId ?? null,
       id: uuidv4(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     setState(prev => prev ? { ...prev, projects: [...(prev.projects || []), newProject] } : prev);
     createEntity('projects', newProject).catch(console.error);
   }, [state, currentUser]);
 
-  const updateProject = useCallback((id: string, updates: Partial<Project>) => {
+  const updateProject = useCallback((id: string, changes: Partial<Project>) => {
     if (!state) return;
+    const before = (state.projects || []).find(p => p.id === id);
+    const updates = withArchiveDate(before, changes, new Date().toISOString());
     setState(prev => prev ? { ...prev, projects: (prev.projects || []).map(p => p.id === id ? { ...p, ...updates } : p) } : prev);
     updateEntity('projects', id, updates).catch(console.error);
   }, [state]);

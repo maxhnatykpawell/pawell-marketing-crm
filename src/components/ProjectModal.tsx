@@ -3,6 +3,7 @@ import { Project, ProjectStatus, ProjectInfoFile } from '../types';
 import { useAppContext } from '../App';
 import { X, Calendar, Users, Palette, Check, FolderOpen, Lock, Globe, Crown, UserPlus, AlertTriangle, Target, Plus, Trash2, FileText, ExternalLink } from 'lucide-react';
 import { canManageProjectAccess, projectAccessIds } from '../lib/projectAccess';
+import { isArchived } from '../lib/projectArchive';
 import { v4 as uuidv4 } from 'uuid';
 
 interface Props {
@@ -280,6 +281,9 @@ export default function ProjectModal({ project, onClose }: Props) {
                   <option key={key} value={key}>{label}</option>
                 ))}
               </select>
+              {isArchived({ status }) && (
+                <p className="text-xs text-gray-500 mt-1">Завершений проєкт зберігається в архіві</p>
+              )}
             </div>
 
             <div>

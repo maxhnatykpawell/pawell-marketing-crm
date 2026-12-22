@@ -11,6 +11,7 @@ import { TaskAutomation, TaskTemplate, RecurrenceSchedule, RecurrenceMode } from
 import {
   describeSchedule, describeNextRun, nextRunAt, validateSchedule, WEEKDAY_SHORT,
 } from '../lib/recurrence';
+import { selectableProjects } from '../lib/projectArchive';
 
 /** Пн першим — тиждень у команді починається не з неділі */
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -272,7 +273,7 @@ function AutomationForm({
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 bg-white"
             >
               <option value="">— без проєкту —</option>
-              {(state.projects || []).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+              {selectableProjects(state.projects || [], template.projectId).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
             </select>
           </div>
 

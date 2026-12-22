@@ -6,6 +6,7 @@ import { useAppContext } from '../App';
 import { Process, ProcessNodeData, Project } from '../types';
 import { FolderKanban, AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import { differenceInDays } from 'date-fns';
+import { isArchived } from '../lib/projectArchive';
 
 interface Props {
   process: Process;
@@ -88,7 +89,7 @@ export default function ProcessTracker({ process }: Props) {
   
   // Get projects in this process
   const processProjects = useMemo(() => {
-    return (state.projects || []).filter(p => p.processId === process.id);
+    return (state.projects || []).filter(p => p.processId === process.id && !isArchived(p));
   }, [state.projects, process.id]);
 
   // Handle Project click
@@ -278,10 +279,10 @@ export default function ProcessTracker({ process }: Props) {
           <div className="bg-white p-6 rounded-xl shadow-xl w-96 max-w-full">
             <h3 className="text-lg font-bold mb-4">Додати проєкт до процесу</h3>
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {(state.projects || []).filter(p => p.processId !== process.id).length === 0 ? (
+              {(state.projects || []).filter(p => p.processId !== process.id && !isArchived(p)).length === 0 ? (
                 <p className="text-gray-500 text-sm">Немає доступних проєктів для додавання.</p>
               ) : (
-                (state.projects || []).filter(p => p.processId !== process.id).map(p => (
+                (state.projects || []).filter(p => p.processId !== process.id && !isArchived(p)).map(p => (
                   <button
                     key={p.id}
                     onClick={() => addProjectToProcess(p.id)}
