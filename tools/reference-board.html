@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Референс-борд</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: #26282b; color: #eceded; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  #stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+  #stage.panning { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .item { position: absolute; cursor: move; user-select: none; }
+  .item img { width: 100%; height: 100%; display: block; pointer-events: none; }
+  .item.sel { outline: calc(2px * var(--inv)) solid #ffb545; }
+  .item textarea {
+    width: 100%; height: 100%; display: block; resize: none; border: 0; outline: 0; overflow: hidden;
+    padding: 14px; background: #f3e3a4; color: #2a2718; font: 18px/1.4 "Segoe UI", system-ui, sans-serif;
+    pointer-events: none;
+  }
+  .item.editing textarea { pointer-events: auto; cursor: text; user-select: text; }
+  .grip {
+    display: none; position: absolute; right: 0; bottom: 0; width: 14px; height: 14px;
+    background: #ffb545; border: 2px solid #26282b; cursor: nwse-resize;
+    transform: translate(50%, 50%) scale(var(--inv));
+  }
+  .item.sel .grip { display: block; }
+  #marquee { position: absolute; display: none; border: 1px solid #ffb545; background: #ffb54522; pointer-events: none; }
+  #bar {
+    position: absolute; left: 12px; top: 12px; max-width: calc(100% - 24px); display: flex; flex-wrap: wrap; gap: 2px;
+    padding: 4px; background: #17181a; border-radius: 8px;
+  }
+  button { border: 0; border-radius: 5px; padding: 7px 11px; background: none; color: inherit; font: inherit; cursor: pointer; }
+  button:hover { background: #34373b; }
+  button:focus-visible { outline: 2px solid #ffb545; }
+  #bar .main { background: #ffb545; color: #26200f; font-weight: 600; }
+  #empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; pointer-events: none; color: #b9bcc0; }
+  #empty b { font-size: 22px; font-weight: 600; color: #eceded; margin-bottom: 6px; }
+  #hint { position: absolute; left: 16px; bottom: 12px; right: 16px; color: #a2a6ab; font-size: 12px; pointer-events: none; }
+  #toast {
+    position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); max-width: 90%; padding: 10px 14px;
+    background: #17181a; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  }
+  #toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="world"></div><div id="marquee"></div></div>
+<div id="empty"><b>Перетягніть сюди референси</b>Або скопіюйте картинку й натисніть Ctrl+V</div>
+<div id="bar">
+  <button class="main" id="bAdd">Додати фото</button>
+  <button id="bNote" title="Або подвійний клік по фону">Нотатка</button>
+  <button id="bArrange" title="Розкласти вибране, а якщо нічого не вибрано — усе">Розкласти</button>
+  <button id="bFit" title="F">Показати все</button>
+  <button id="bUndo" title="Ctrl+Z">Скасувати</button>
+  <button id="bSave" title="Ctrl+S">Зберегти файл</button>
+  <button id="bOpen">Відкрити файл</button>
+  <button id="bPng">Експорт PNG</button>
+</div>
+<div id="hint">Коліщатко: масштаб · Тягнути фон: рух · Shift + тягнути: виділити кілька · Delete: видалити · Ctrl+Z: скасувати</div>
+<div id="toast" role="status"></div>
+<input type="file" id="fImg" accept="image/*" multiple hidden>
+<input type="file" id="fBoard" accept=".json" hidden>
+
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), world = $('world'), marquee = $('marquee');
+const ROW_H = 280, GAP = 16;
+
+let items = [];                 // порядок у масиві = порядок шарів
+let sel = new Set();
+let view = { x: 0, y: 0, k: 1 };
+const images = new Map();       // id картинки -> { blob, url, w, h }
+const els = new Map();
+const history = [];
+let mouse = { x: innerWidth / 2, y: innerHeight / 2 };
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const toWorld = (x, y) => ({ x: (x - view.x) / view.k, y: (y - view.y) / view.k });
+const selected = () => items.filter(i => sel.has(i.id));
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
+}
+
+/* ---------- Автозбереження в браузері ---------- */
+const dbReady = new Promise((resolve, reject) => {
+  const r = indexedDB.open('reference-board', 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore('images'); r.result.createObjectStore('board'); };
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+async function db(store, mode, fn) {
+  const t = (await dbReady).transaction(store, mode);
+  const req = fn(t.objectStore(store));
+  return new Promise((resolve, reject) => {
+    t.oncomplete = () => resolve(req.result);
+    t.onerror = t.onabort = () => reject(t.error);
+  });
+}
+const saveFailed = () => toast('Автозбереження не спрацювало. Збережіть борд у файл.');
+let saveTimer;
+function saveNow() {
+  clearTimeout(saveTimer);
+  db('board', 'readwrite', s => s.put({ items, view }, 'main')).catch(saveFailed);
+}
+function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 250); }
+
+/* ---------- Історія ---------- */
+function remember(state = JSON.stringify(items)) {
+  if (history.at(-1) === state) return;
+  history.push(state);
+  if (history.length > 100) history.shift();
+}
+function undo() {
+  const now = JSON.stringify(items);
+  let prev;
+  do { prev = history.pop(); } while (prev === now);
+  if (prev === undefined) return toast('Немає що скасовувати');
+  items = JSON.parse(prev);
+  sel.clear();
+  render();
+}
+
+/* ---------- Відображення ---------- */
+function applyView() {
+  world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+  world.style.setProperty('--inv', 1 / view.k);
+}
+function makeEl(it) {
+  const el = document.createElement('div');
+  el.className = 'item';
+  el.dataset.id = it.id;
+  if (it.type === 'img') {
+    const img = document.createElement('img');
+    img.src = images.get(it.img).url;
+    img.alt = '';
+    el.append(img);
+  } else {
+    const ta = document.createElement('textarea');
+    ta.readOnly = true;
+    ta.tabIndex = -1;
+    ta.placeholder = 'Нотатка';
+    ta.oninput = () => {
+      const cur = items.find(i => i.id === it.id);
+      cur.text = ta.value;
+      el.style.height = 'auto';
+      ta.style.height = '0';
+      cur.h = Math.max(60, ta.scrollHeight);
+      ta.style.height = '';
+      el.style.height = cur.h + 'px';
+      saveSoon();
+    };
+    ta.onblur = () => { ta.readOnly = true; el.classList.remove('editing'); };
+    el.append(ta);
+  }
+  const grip = document.createElement('div');
+  grip.className = 'grip';
+  el.append(grip);
+  return el;
+}
+function render() {
+  const alive = new Set(items.map(i => i.id));
+  for (const [id, el] of els) if (!alive.has(id)) { el.remove(); els.delete(id); }
+  items.forEach((it, z) => {
+    let el = els.get(it.id);
+    if (!el) { el = makeEl(it); els.set(it.id, el); world.append(el); }
+    Object.assign(el.style, { left: it.x + 'px', top: it.y + 'px', width: it.w + 'px', height: it.h + 'px', zIndex: z });
+    el.classList.toggle('sel', sel.has(it.id));
+    const ta = el.querySelector('textarea');
+    if (ta && ta.value !== it.text) ta.value = it.text;
+  });
+  $('empty').hidden = items.length > 0;
+  $('empty').style.display = items.length ? 'none' : '';
+  applyView();
+  saveSoon();
+}
+function bounds(list) {
+  const x = Math.min(...list.map(i => i.x)), y = Math.min(...list.map(i => i.y));
+  return { x, y, w: Math.max(...list.map(i => i.x + i.w)) - x, h: Math.max(...list.map(i => i.y + i.h)) - y };
+}
+function fit() {
+  if (!items.length) { view = { x: 0, y: 0, k: 1 }; return render(); }
+  const b = bounds(items), top = 70, pad = 40;
+  const k = Math.max(0.02, Math.min((innerWidth - pad * 2) / b.w, (innerHeight - top - pad) / b.h, 1.5));
+  view = { k, x: (innerWidth - b.w * k) / 2 - b.x * k, y: top + (innerHeight - top - pad - b.h * k) / 2 - b.y * k };
+  render();
+}
+
+/* ---------- Розкладка рядами ---------- */
+function pack(list, x, y) {
+  const imgs = list.filter(i => i.type === 'img'), notes = list.filter(i => i.type === 'note');
+  for (const i of imgs) { i.w *= ROW_H / i.h; i.h = ROW_H; }
+  const area = list.reduce((s, i) => s + (i.w + GAP) * (i.h + GAP), 0);
+  const maxW = Math.max(Math.sqrt(area * 1.6), ...list.map(i => i.w));
+  const rows = (group, justify) => {
+    let row = [], w = 0;
+    const flush = full => {
+      if (!row.length) return;
+      // Заповнені ряди розтягуємо до однакової ширини
+      const f = full && justify ? (maxW - GAP * (row.length - 1)) / w : 1;
+      let cx = x;
+      for (const i of row) { if (f !== 1) { i.w *= f; i.h *= f; } i.x = cx; i.y = y; cx += i.w + GAP; }
+      y += Math.max(...row.map(i => i.h)) + GAP;
+      row = []; w = 0;
+    };
+    for (const i of group) {
+      if (row.length && w + i.w + GAP * row.length > maxW) flush(true);
+      row.push(i); w += i.w;
+    }
+    flush(false);
+  };
+  rows(imgs, true);
+  rows(notes, false);
+}
+function arrange() {
+  const list = sel.size > 1 ? selected() : items;
+  if (!list.length) return;
+  remember();
+  const b = bounds(list);
+  pack(list, b.x, b.y);
+  if (list === items) fit(); else render();
+}
+
+/* ---------- Додавання ---------- */
+async function loadImage(blob, id = uid()) {
+  const url = URL.createObjectURL(blob), img = new Image();
+  img.src = url;
+  try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); throw e; }
+  images.set(id, { blob, url, w: img.naturalWidth || 400, h: img.naturalHeight || 400 });
+  return id;
+}
+async function addBlobs(blobs, at) {
+  const added = [];
+  let failed = 0;
+  for (const blob of blobs) {
+    try {
+      const id = await loadImage(blob);
+      const { w, h } = images.get(id);
+      added.push({ id: uid(), type: 'img', img: id, x: 0, y: 0, w: w * ROW_H / h, h: ROW_H });
+      db('images', 'readwrite', s => s.put(blob, id)).catch(saveFailed);
+    } catch { failed++; }
+  }
+  if (failed) toast(`Не вдалося відкрити як зображення: ${failed}`);
+  if (!added.length) return;
+  remember();
+  pack(added, 0, 0);
+  const b = bounds(added);
+  for (const i of added) { i.x += at.x - b.w / 2; i.y += at.y - b.h / 2; }
+  const first = !items.length;
+  items.push(...added);
+  sel = new Set(added.map(i => i.id));
+  if (first) fit(); else render();
+}
+async function addUrl(url, at) {
+  try {
+    const r = await fetch(url);
+    const blob = await r.blob();
+    if (!r.ok || !blob.type.startsWith('image/')) throw 0;
+    await addBlobs([blob], at);
+  } catch { toast('Сайт не віддає цю картинку за посиланням. Скопіюйте саме зображення й вставте через Ctrl+V.'); }
+}
+function addNote(at, text = '') {
+  remember();
+  const it = { id: uid(), type: 'note', text, x: at.x - 120, y: at.y - 30, w: 240, h: 60 };
+  items.push(it);
+  sel = new Set([it.id]);
+  render();
+  if (text) els.get(it.id).querySelector('textarea').oninput(); else edit(it.id);
+}
+function edit(id) {
+  remember();
+  const el = els.get(id), ta = el.querySelector('textarea');
+  el.classList.add('editing');
+  ta.readOnly = false;
+  ta.focus();
+}
+const center = () => toWorld(innerWidth / 2, innerHeight / 2);
+const imageFiles = list => [...list].filter(f => f.type.startsWith('image/'));
+
+addEventListener('paste', e => {
+  if (document.activeElement.tagName === 'TEXTAREA') return;
+  const files = imageFiles(e.clipboardData.files), text = e.clipboardData.getData('text/plain').trim();
+  const at = toWorld(mouse.x, mouse.y);
+  if (files.length) addBlobs(files, at);
+  else if (/^https?:\/\/\S+$/.test(text) && /\.(png|jpe?g|webp|gif|avif|svg)(\?|$)/i.test(text)) addUrl(text, at);
+  else if (text) addNote(at, text);
+});
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const at = toWorld(e.clientX, e.clientY), all = [...e.dataTransfer.files], files = imageFiles(all);
+  const board = all.find(f => f.name.endsWith('.json'));
+  if (files.length) return addBlobs(files, at);
+  if (board) return openBoard(board);
+  const url = e.dataTransfer.getData('text/uri-list').split(/\r?\n/)[0];
+  const html = e.dataTransfer.getData('text/html');
+  const src = html && new DOMParser().parseFromString(html, 'text/html').querySelector('img')?.getAttribute('src');
+  if (src || url) addUrl(src || url, at);
+});
+
+/* ---------- Миша ---------- */
+let drag = null;
+stage.addEventListener('pointerdown', e => {
+  if (e.button > 1) return;
+  const el = e.target.closest('.item');
+  if (el?.classList.contains('editing') && e.target.tagName === 'TEXTAREA') return;
+  e.preventDefault();
+  document.activeElement.blur();
+  const start = { sx: e.clientX, sy: e.clientY, before: JSON.stringify(items) };
+  if (e.button === 1 || (!el && !e.shiftKey)) {
+    if (e.button === 0) sel.clear();
+    drag = { ...start, mode: 'pan', vx: view.x, vy: view.y };
+    stage.classList.add('panning');
+  } else if (!el) {
+    drag = { ...start, mode: 'marquee', base: new Set(sel) };
+  } else {
+    const id = el.dataset.id;
+    if (e.shiftKey) sel.has(id) ? sel.delete(id) : sel.add(id);
+    else if (!sel.has(id)) sel = new Set([id]);
+    if (sel.has(id)) items = [...items.filter(i => !sel.has(i.id)), ...selected()];
+    const resize = e.target.className === 'grip';
+    drag = {
+      ...start, mode: resize ? 'resize' : 'move',
+      from: (resize ? items.filter(i => i.id === id) : selected()).map(i => ({ it: i, x: i.x, y: i.y, w: i.w, h: i.h })),
+    };
+  }
+  stage.setPointerCapture(e.pointerId);
+  render();
+});
+stage.addEventListener('pointermove', e => {
+  mouse = { x: e.clientX, y: e.clientY };
+  if (!drag) return;
+  const px = e.clientX - drag.sx, py = e.clientY - drag.sy, dx = px / view.k, dy = py / view.k;
+  if (drag.mode === 'pan') { view.x = drag.vx + px; view.y = drag.vy + py; applyView(); return; }
+  if (drag.mode === 'move') for (const f of drag.from) { f.it.x = f.x + dx; f.it.y = f.y + dy; }
+  if (drag.mode === 'resize') for (const f of drag.from) {
+    if (f.it.type === 'img') {
+      const s = Math.max(30 / Math.min(f.w, f.h), 1 + (dx / f.w + dy / f.h) / 2);
+      f.it.w = f.w * s; f.it.h = f.h * s;
+    } else { f.it.w = Math.max(80, f.w + dx); f.it.h = Math.max(50, f.h + dy); }
+  }
+  if (drag.mode === 'marquee') {
+    const x = Math.min(e.clientX, drag.sx), y = Math.min(e.clientY, drag.sy), w = Math.abs(px), h = Math.abs(py);
+    Object.assign(marquee.style, { display: 'block', left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+    const a = toWorld(x, y), b = toWorld(x + w, y + h);
+    sel = new Set(drag.base);
+    for (const i of items) if (i.x < b.x && i.x + i.w > a.x && i.y < b.y && i.y + i.h > a.y) sel.add(i.id);
+  }
+  render();
+});
+function endDrag() {
+  if (!drag) return;
+  if (drag.before !== JSON.stringify(items)) remember(drag.before);
+  drag = null;
+  marquee.style.display = 'none';
+  stage.classList.remove('panning');
+  saveSoon();
+}
+stage.addEventListener('pointerup', endDrag);
+stage.addEventListener('pointercancel', endDrag);
+stage.addEventListener('dblclick', e => {
+  // Після захоплення вказівника target може бути самим stage, тому шукаємо за координатами
+  const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.item');
+  if (!el) addNote(toWorld(e.clientX, e.clientY));
+  else if (el.querySelector('textarea') && !el.classList.contains('editing')) edit(el.dataset.id);
+});
+stage.addEventListener('wheel', e => {
+  e.preventDefault();
+  const p = toWorld(e.clientX, e.clientY);
+  const step = e.deltaY * (e.deltaMode === 1 ? 33 : 1) * (e.ctrlKey ? 0.01 : 0.0015);
+  view.k = Math.min(8, Math.max(0.02, view.k * Math.exp(-step)));
+  view.x = e.clientX - p.x * view.k;
+  view.y = e.clientY - p.y * view.k;
+  applyView();
+  saveSoon();
+}, { passive: false });
+
+/* ---------- Клавіатура ---------- */
+addEventListener('keydown', e => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBoard(); }
+  if (document.activeElement.tagName === 'TEXTAREA') {
+    if (e.key === 'Escape') document.activeElement.blur();
+    return;
+  }
+  if (mod && e.code === 'KeyZ') { e.preventDefault(); undo(); }
+  else if (mod && e.code === 'KeyA') { e.preventDefault(); sel = new Set(items.map(i => i.id)); render(); }
+  else if (!mod && e.code === 'KeyF') fit();
+  else if (e.key === 'Escape') { sel.clear(); render(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size) {
+    remember();
+    items = items.filter(i => !sel.has(i.id));
+    sel.clear();
+    render();
+  }
+});
+
+/* ---------- Файли ---------- */
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const stamp = () => new Date().toLocaleDateString('sv');
+const toDataUrl = blob => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = reject;
+  r.readAsDataURL(blob);
+});
+async function saveBoard() {
+  if (!items.length) return toast('Борд порожній');
+  const data = {};
+  for (const i of items) if (i.img) data[i.img] ??= await toDataUrl(images.get(i.img).blob);
+  download(new Blob([JSON.stringify({ app: 'reference-board', items, images: data })], { type: 'application/json' }), `референси-${stamp()}.json`);
+}
+async function openBoard(file) {
+  try {
+    const d = JSON.parse(await file.text());
+    if (d.app !== 'reference-board') throw 0;
+    const ids = {};
+    for (const [old, src] of Object.entries(d.images)) {
+      if (!/^data:image\//.test(src)) throw 0;
+      const blob = await (await fetch(src)).blob();
+      const id = ids[old] = await loadImage(blob);
+      db('images', 'readwrite', s => s.put(blob, id)).catch(saveFailed);
+    }
+    const next = d.items.map(i => {
+      const base = { id: uid(), type: i.type, x: +i.x, y: +i.y, w: +i.w, h: +i.h };
+      if (i.type === 'img') { if (!ids[i.img]) throw 0; return { ...base, img: ids[i.img] }; }
+      return { ...base, type: 'note', text: String(i.text ?? '') };
+    });
+    remember();
+    items = next;
+    sel.clear();
+    fit();
+  } catch { toast('Це не файл референс-борду або він пошкоджений'); }
+}
+async function exportPng() {
+  if (!items.length) return toast('Борд порожній');
+  const pad = 40, b = bounds(items), W = b.w + pad * 2, H = b.h + pad * 2;
+  const k = Math.min(2, 8000 / Math.max(W, H));
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * k); c.height = Math.round(H * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#26282b';
+  g.fillRect(0, 0, c.width, c.height);
+  g.scale(k, k);
+  g.translate(pad - b.x, pad - b.y);
+  g.imageSmoothingQuality = 'high';
+  for (const i of items) {
+    if (i.type === 'img') { g.drawImage(els.get(i.id).querySelector('img'), i.x, i.y, i.w, i.h); continue; }
+    g.save();
+    g.beginPath(); g.rect(i.x, i.y, i.w, i.h); g.clip();
+    g.fillStyle = '#f3e3a4'; g.fillRect(i.x, i.y, i.w, i.h);
+    g.fillStyle = '#2a2718'; g.font = '18px "Segoe UI", system-ui, sans-serif'; g.textBaseline = 'middle';
+    let y = i.y + 14 + 12.6;
+    const line = t => { g.fillText(t, i.x + 14, y); y += 25.2; };
+    for (const para of i.text.split('\n')) {
+      let cur = '';
+      for (const part of para.split(/(?<=\s)/)) {
+        if (cur && g.measureText((cur + part).trimEnd()).width > i.w - 28) { line(cur); cur = ''; }
+        for (const ch of part) {   // довгі слова й посилання ламаємо посимвольно
+          if (cur && ch.trim() && g.measureText(cur + ch).width > i.w - 28) { line(cur); cur = ''; }
+          cur += ch;
+        }
+      }
+      line(cur);
+    }
+    g.restore();
+  }
+  c.toBlob(blob => blob ? download(blob, `референси-${stamp()}.png`) : toast('Не вдалося створити PNG'), 'image/png');
+}
+
+/* ---------- Кнопки ---------- */
+$('bAdd').onclick = () => $('fImg').click();
+$('fImg').onchange = e => { addBlobs(imageFiles(e.target.files), center()); e.target.value = ''; };
+$('bNote').onclick = () => addNote(center());
+$('bArrange').onclick = arrange;
+$('bFit').onclick = fit;
+$('bUndo').onclick = undo;
+$('bSave').onclick = saveBoard;
+$('bOpen').onclick = () => $('fBoard').click();
+$('fBoard').onchange = e => { if (e.target.files[0]) openBoard(e.target.files[0]); e.target.value = ''; };
+$('bPng').onclick = exportPng;
+addEventListener('pagehide', saveNow);
+
+/* ---------- Старт ---------- */
+(async () => {
+  try {
+    const saved = await db('board', 'readonly', s => s.get('main'));
+    if (saved) {
+      const loaded = [];
+      for (const i of saved.items) {
+        if (i.type === 'img' && !images.has(i.img)) {
+          const blob = await db('images', 'readonly', s => s.get(i.img));
+          try { await loadImage(blob, i.img); } catch { continue; }
+        }
+        loaded.push(i);
+      }
+      items = [...loaded, ...items];
+      view = saved.view;
+    }
+    // Прибираємо зображення, яких уже немає на борді
+    for (const key of await db('images', 'readonly', s => s.getAllKeys()))
+      if (!images.has(key)) db('images', 'readwrite', s => s.delete(key));
+  } catch { saveFailed(); }
+  render();
+})();
+</script>
+</body>
+</html>
